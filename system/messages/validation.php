@@ -18,6 +18,7 @@ return [
 	'exact_length'  => ':field must be exactly :param2 characters long',
 	'in'            => ':field must be one of the available options',
 	'in_array'      => ':field must be one of the available options',
+	'invalid'       => ':field is not valid',
 	'ip'            => ':field must be an ip address',
 	'json'          => ':field must be valid JSON',
 	'matches'       => ':field must be the same as :param3',

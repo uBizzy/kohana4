@@ -89,7 +89,7 @@ class Kohana_ORMDatabaseTest extends Unittest_TestCase
 		$db = Database::instance('test_orm', $config);
 		$id = $this->id_column();
 
-		foreach (['kohana_orm_articles', 'kohana_orm_profiles', 'kohana_orm_books_tags', 'kohana_orm_books', 'kohana_orm_tags', 'kohana_orm_authors'] as $table)
+		foreach (['kohana_orm_articles', 'kohana_orm_profiles', 'kohana_orm_books_tags', 'kohana_orm_books', 'kohana_orm_tags', 'kohana_orm_labels', 'kohana_orm_authors'] as $table)
 		{
 			$db->query(null, 'DROP TABLE IF EXISTS '.$table);
 		}
@@ -97,6 +97,7 @@ class Kohana_ORMDatabaseTest extends Unittest_TestCase
 		$db->query(null, 'CREATE TABLE kohana_orm_authors ('.$id.', name VARCHAR(100) NOT NULL, email VARCHAR(100) NULL, options TEXT NULL)');
 		$db->query(null, 'CREATE TABLE kohana_orm_books ('.$id.', author_id INT NOT NULL, title VARCHAR(100) NOT NULL, created INT NULL)');
 		$db->query(null, 'CREATE TABLE kohana_orm_tags ('.$id.', name VARCHAR(100) NOT NULL)');
+		$db->query(null, 'CREATE TABLE kohana_orm_labels ('.$id.', name VARCHAR(100) NOT NULL, code VARCHAR(100) NULL, note VARCHAR(100) NULL, title VARCHAR(100) NULL, broken VARCHAR(100) NULL, deep VARCHAR(100) NULL)');
 		$db->query(null, 'CREATE TABLE kohana_orm_books_tags (book_id INT NOT NULL, tag_id INT NOT NULL)');
 		$db->query(null, 'CREATE TABLE kohana_orm_articles ('.$id.', title VARCHAR(100) NULL, slug VARCHAR(100) NULL, guid VARCHAR(36) NULL)');
 		$db->query(null, 'CREATE TABLE kohana_orm_profiles ('.$id.', author_id INT NOT NULL, bio VARCHAR(100) NULL, created INT NULL, updated INT NULL)');
@@ -390,6 +391,110 @@ class Kohana_ORMDatabaseTest extends Unittest_TestCase
 		$profile->bio = null;
 
 		$this->assertSame(' (bio)', $profile->bio);
+	}
+
+	/**
+	 * A list sent for a text field (name[]=x) is a value the filters
+	 * cannot take: it ends as a validation error of that field, not as a
+	 * TypeError.
+	 */
+	public function test_a_value_no_filter_can_take_fails_validation(): void
+	{
+		$label = ORM::factory('Kohana_ORM_Label')->values(['name' => ['x']], ['name']);
+
+		// Kept as it was sent
+		$this->assertSame(['x'], $label->name);
+
+		try
+		{
+			$label->create();
+			$this->fail('A label with a list as its name was saved');
+		}
+		catch (ORM_Validation_Exception $e)
+		{
+			$this->assertSame(['name' => ['invalid', null]], $e->errors());
+			$this->assertSame(['name' => 'name is not valid'], $e->errors(''));
+			$this->assertStringContainsString('name (invalid)', $e->getMessage());
+		}
+
+		$this->assertSame(0, (int) ORM::factory('Kohana_ORM_Label')->count_all());
+	}
+
+	public function test_a_value_the_filters_take_saves_as_before(): void
+	{
+		$label = ORM::factory('Kohana_ORM_Label')->values(['name' => '  news  '], ['name'])->create();
+
+		$this->assertSame('news', ORM::factory('Kohana_ORM_Label', $label->pk())->name);
+	}
+
+	public function test_a_good_value_after_a_refused_one_validates(): void
+	{
+		$label = ORM::factory('Kohana_ORM_Label');
+		$label->name = ['x'];
+		$label->name = ' news ';
+
+		$this->assertSame('news', $label->check()->create()->name);
+
+		// And the other way round: the last value counts
+		$label->name = ['x'];
+
+		$this->expectException(ORM_Validation_Exception::class);
+		$label->update();
+	}
+
+	/**
+	 * The filters of a method and of a closure that ask for a text refuse
+	 * a list the same way, and the filters after them do not run.
+	 */
+	public function test_every_kind_of_filter_can_refuse_a_value(): void
+	{
+		foreach (['code', 'note', 'title'] as $field)
+		{
+			$label = ORM::factory('Kohana_ORM_Label');
+			$label->name = 'news';
+			$label->set($field, ['x']);
+
+			$this->assertSame(['x'], $label->get($field));
+
+			try
+			{
+				$label->check();
+				$this->fail('The field '.$field.' passed');
+			}
+			catch (ORM_Validation_Exception $e)
+			{
+				$this->assertSame([$field], array_keys($e->errors()));
+			}
+		}
+	}
+
+	public function test_an_exception_of_a_filter_still_surfaces(): void
+	{
+		$this->expectException(DomainException::class);
+		$this->expectExceptionMessage('thrown by the filter');
+
+		ORM::factory('Kohana_ORM_Label')->set('broken', 'x');
+	}
+
+	/**
+	 * A TypeError thrown inside the code of a filter is a bug of that
+	 * filter: it is not taken for a bad value.
+	 */
+	public function test_a_type_error_inside_a_filter_still_surfaces(): void
+	{
+		$this->expectException(TypeError::class);
+
+		ORM::factory('Kohana_ORM_Label')->set('deep', ['x']);
+	}
+
+	public function test_a_cleared_model_forgets_the_refused_value(): void
+	{
+		$label = ORM::factory('Kohana_ORM_Label');
+		$label->name = ['x'];
+		$label->clear();
+		$label->name = 'news';
+
+		$this->assertTrue($label->check()->create()->loaded());
 	}
 
 	public function test_created_and_updated_columns(): void
@@ -882,6 +987,50 @@ class Model_Kohana_ORM_Tag extends ORM
 {
 	protected ?string $_db_group = 'test_orm';
 	protected ?string $_table_name = 'kohana_orm_tags';
+}
+
+/**
+ * Test model: a label whose filters ask for a text.
+ */
+class Model_Kohana_ORM_Label extends ORM
+{
+	protected ?string $_db_group = 'test_orm';
+	protected ?string $_table_name = 'kohana_orm_labels';
+
+	public function filters(): array
+	{
+		return [
+			'name'   => [['trim']],
+			'code'   => [['Model_Kohana_ORM_Label::upper'], ['Model_Kohana_ORM_Label::fail']],
+			'note'   => [[[$this, 'lower']]],
+			'title'  => [[fn (string $text): string => ucfirst($text)]],
+			'broken' => [['Model_Kohana_ORM_Label::fail']],
+			'deep'   => [[fn (mixed $value): string => trim($value)]],
+		];
+	}
+
+	public function rules(): array
+	{
+		return [
+			'name' => [['not_empty'], ['max_length', [':value', 100]]],
+			'code' => [['max_length', [':value', 100]]],
+		];
+	}
+
+	public static function upper(string $text): string
+	{
+		return strtoupper($text);
+	}
+
+	public function lower(string $text): string
+	{
+		return strtolower($text);
+	}
+
+	public static function fail(mixed $value): never
+	{
+		throw new DomainException('thrown by the filter');
+	}
 }
 
 /**

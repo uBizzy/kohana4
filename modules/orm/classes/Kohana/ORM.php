@@ -135,6 +135,13 @@ class Kohana_ORM extends Model implements Serializable {
 	protected ?Validation $_validation = null;
 
 	/**
+	 * Fields whose value no filter could take, as a list sent where a text
+	 * is expected (field => field). [ORM::check] fails them as "invalid".
+	 * @var array<string, string>
+	 */
+	protected array $_refused = [];
+
+	/**
 	 * Properties of current object.
 	 * @var array<string, mixed>
 	 */
@@ -500,6 +507,11 @@ class Kohana_ORM extends Model implements Serializable {
 
 		foreach ($this->rules() as $field => $rules)
 		{
+			// A value no filter could take fails as "invalid" in check():
+			// the rules would refuse its type the same way
+			if (isset($this->_refused[$field]))
+				continue;
+
 			/** @var array<int, array{0: array<int, mixed>|Closure|string, 1?: array<int, mixed>|null}> $rules  list of [rule, parameters] */
 			$this->_validation->rules($field, $rules);
 		}
@@ -557,7 +569,7 @@ class Kohana_ORM extends Model implements Serializable {
 		$values = array_fill_keys(array_keys($this->table_columns()), null);
 
 		// Replace the object and reset the object status
-		$this->_object = $this->_changed = $this->_related = $this->_original_values = [];
+		$this->_object = $this->_changed = $this->_related = $this->_original_values = $this->_refused = [];
 
 		// Replace the current object with an empty one
 		$this->_load_values($values);
@@ -584,7 +596,7 @@ class Kohana_ORM extends Model implements Serializable {
 		$primary_key = $this->pk();
 
 		// Replace the object and reset the object status
-		$this->_object = $this->_changed = $this->_related = $this->_original_values = [];
+		$this->_object = $this->_changed = $this->_related = $this->_original_values = $this->_refused = [];
 
 		// Only reload the object if we have one to reload
 		if ($this->_loaded)
@@ -618,7 +630,7 @@ class Kohana_ORM extends Model implements Serializable {
 	 */
 	public function __unset(string $column): void
 	{
-		unset($this->_object[$column], $this->_changed[$column], $this->_related[$column]);
+		unset($this->_object[$column], $this->_changed[$column], $this->_related[$column], $this->_refused[$column]);
 	}
 
 	/**
@@ -1431,6 +1443,10 @@ class Kohana_ORM extends Model implements Serializable {
 	 */
 	protected function run_filter(string $field, mixed $value): mixed
 	{
+		// The value as it was sent, and a new start for this field
+		$sent = $value;
+		unset($this->_refused[$field]);
+
 		$filters = $this->filters();
 
 		// Get the filters for this column
@@ -1475,34 +1491,94 @@ class Kohana_ORM extends Model implements Serializable {
 				}
 			}
 
-			if (is_array($filter) OR ! is_string($filter))
+			try
 			{
-				// This is either a callback as an array or a lambda
-				/** @var callable $filter */
-				$value = call_user_func_array($filter, $params);
+				if (is_array($filter) OR ! is_string($filter))
+				{
+					// This is either a callback as an array or a lambda
+					/** @var callable $filter */
+					$value = call_user_func_array($filter, $params);
+				}
+				elseif (strpos($filter, '::') === false)
+				{
+					// Use a function call
+					$function = new ReflectionFunction($filter);
+
+					// Call $function($this[$field], $param, ...) with Reflection
+					$value = $function->invokeArgs($params);
+				}
+				else
+				{
+					// Split the class and method of the rule
+					list($class, $method) = explode('::', $filter, 2);
+
+					// Use a static method call
+					$method = new ReflectionMethod($class, $method);
+
+					// Call $Class::$method($this[$field], $param, ...) with Reflection
+					$value = $method->invokeArgs(null, $params);
+				}
 			}
-			elseif (strpos($filter, '::') === false)
+			catch (TypeError $e)
 			{
-				// Use a function call
-				$function = new ReflectionFunction($filter);
+				if ( ! static::_filter_refused($e, $filter))
+					throw $e;
 
-				// Call $function($this[$field], $param, ...) with Reflection
-				$value = $function->invokeArgs($params);
-			}
-			else
-			{
-				// Split the class and method of the rule
-				list($class, $method) = explode('::', $filter, 2);
+				// The filter cannot take a value of this type, as a list
+				// sent for a text field: the value stays as it was sent,
+				// no other filter runs and check() fails the field
+				$this->_refused[$field] = $field;
 
-				// Use a static method call
-				$method = new ReflectionMethod($class, $method);
-
-				// Call $Class::$method($this[$field], $param, ...) with Reflection
-				$value = $method->invokeArgs(null, $params);
+				return $sent;
 			}
 		}
 
 		return $value;
+	}
+
+	/**
+	 * Tells whether a TypeError came from the call of the filter itself:
+	 * PHP refused one of the arguments it was called with. A TypeError
+	 * thrown deeper, inside the code of a filter, is a bug of that filter
+	 * and is not one of these.
+	 *
+	 * @param   TypeError  $e       what the filter threw
+	 * @param   mixed      $filter  the filter, as written in filters()
+	 * @return  bool
+	 */
+	protected static function _filter_refused(TypeError $e, mixed $filter): bool
+	{
+		// "trim(): Argument #1 ($string) must be of type string, array given"
+		if ( ! str_contains($e->getMessage(), 'Argument #'))
+			return false;
+
+		if (is_string($filter) AND str_contains($filter, '::'))
+		{
+			$filter = explode('::', $filter, 2);
+		}
+
+		try
+		{
+			if (is_array($filter))
+			{
+				$name = (new ReflectionMethod($filter[0], $filter[1]))->getName();
+			}
+			elseif (is_string($filter) OR $filter instanceof Closure)
+			{
+				$name = (new ReflectionFunction($filter))->getName();
+			}
+			else
+			{
+				return false;
+			}
+		}
+		catch (ReflectionException)
+		{
+			return false;
+		}
+
+		// It came from the call itself when the filter is where it was thrown
+		return (($e->getTrace()[0]['function'] ?? null) === $name);
 	}
 
 	/**
@@ -1564,7 +1640,17 @@ class Kohana_ORM extends Model implements Serializable {
 
 		$array = $this->validation();
 
-		if (($this->_valid = $array->check()) === false OR $extra_errors)
+		$this->_valid = $array->check();
+
+		foreach ($this->_refused as $field)
+		{
+			// No filter could take this value: the field is not valid
+			$array->error($field, 'invalid');
+
+			$this->_valid = false;
+		}
+
+		if ($this->_valid === false OR $extra_errors)
 		{
 			// Which field failed which rule: what the log needs to find the
 			// cause. The values stay out of the message: they may be private.
