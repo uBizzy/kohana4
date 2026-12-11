@@ -1562,7 +1562,14 @@ class Kohana_ORM extends Model implements Serializable {
 		{
 			if (is_array($filter))
 			{
-				$name = (new ReflectionMethod($filter[0], $filter[1]))->getName();
+				// [object or class, method]
+				$owner  = $filter[0] ?? null;
+				$method = $filter[1] ?? null;
+
+				if ( ! (is_object($owner) OR is_string($owner)) OR ! is_string($method))
+					return false;
+
+				$name = (new ReflectionMethod($owner, $method))->getName();
 			}
 			elseif (is_string($filter) OR $filter instanceof Closure)
 			{
