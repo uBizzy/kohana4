@@ -136,7 +136,8 @@ class Kohana_ORM extends Model implements Serializable {
 
 	/**
 	 * Fields whose value no filter could take, as a list sent where a text
-	 * is expected (field => field). [ORM::check] fails them as "invalid".
+	 * is expected (field => field). The field is null in the model and
+	 * [ORM::check] fails it as "invalid".
 	 * @var array<string, string>
 	 */
 	protected array $_refused = [];
@@ -1443,8 +1444,7 @@ class Kohana_ORM extends Model implements Serializable {
 	 */
 	protected function run_filter(string $field, mixed $value): mixed
 	{
-		// The value as it was sent, and a new start for this field
-		$sent = $value;
+		// A new start for this field
 		unset($this->_refused[$field]);
 
 		$filters = $this->filters();
@@ -1525,11 +1525,12 @@ class Kohana_ORM extends Model implements Serializable {
 					throw $e;
 
 				// The filter cannot take a value of this type, as a list
-				// sent for a text field: the value stays as it was sent,
-				// no other filter runs and check() fails the field
+				// sent for a text field: no other filter runs and check()
+				// fails the field. The value does not stay in the model,
+				// where a form shown again would print it as a text
 				$this->_refused[$field] = $field;
 
-				return $sent;
+				return null;
 			}
 		}
 

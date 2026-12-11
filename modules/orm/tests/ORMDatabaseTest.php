@@ -402,8 +402,9 @@ class Kohana_ORMDatabaseTest extends Unittest_TestCase
 	{
 		$label = ORM::factory('Kohana_ORM_Label')->values(['name' => ['x']], ['name']);
 
-		// Kept as it was sent
-		$this->assertSame(['x'], $label->name);
+		// The list does not stay in the model: a form shown again prints the field
+		$this->assertNull($label->name);
+		$this->assertSame('', (string) $label->name);
 
 		try
 		{
@@ -418,6 +419,38 @@ class Kohana_ORMDatabaseTest extends Unittest_TestCase
 		}
 
 		$this->assertSame(0, (int) ORM::factory('Kohana_ORM_Label')->count_all());
+	}
+
+	/**
+	 * On a model that was loaded the refused value is not saved, and the
+	 * stored one comes back.
+	 */
+	public function test_a_refused_value_does_not_change_what_is_stored(): void
+	{
+		$label = ORM::factory('Kohana_ORM_Label')->values(['name' => 'news'], ['name'])->create();
+
+		$label->values(['name' => ['x']], ['name']);
+
+		$this->assertNull($label->name);
+
+		try
+		{
+			$label->save();
+			$this->fail('A label with a list as its name was saved');
+		}
+		catch (ORM_Validation_Exception $e)
+		{
+			// Not "not_empty": the rules of the field did not run
+			$this->assertSame(['name' => ['invalid', null]], $e->errors());
+		}
+
+		$this->assertSame('news', ORM::factory('Kohana_ORM_Label', $label->pk())->name);
+		$this->assertSame('news', $label->reload()->name);
+
+		// And the model is as good as new: it saves again
+		$label->name = 'sport';
+
+		$this->assertSame('sport', $label->save()->reload()->name);
 	}
 
 	public function test_a_value_the_filters_take_saves_as_before(): void
@@ -454,7 +487,7 @@ class Kohana_ORMDatabaseTest extends Unittest_TestCase
 			$label->name = 'news';
 			$label->set($field, ['x']);
 
-			$this->assertSame(['x'], $label->get($field));
+			$this->assertNull($label->get($field));
 
 			try
 			{

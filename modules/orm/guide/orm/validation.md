@@ -121,7 +121,7 @@ A filter is `[function, parameters]`; without parameters it gets the value. In t
 
 ### A value of the wrong type
 
-A visitor can send a list where the form has a text (`name[]=x`). A filter such as `trim` cannot take it. The model then keeps the value as it was sent, runs no other filter of that field, and the next `check()` or `save()` fails the field with the error `invalid` ("name is not valid" in `messages/validation.php`), like any rule. The rules of that field do not run. Setting the field again with a good value clears it.
+A visitor can send a list where the form has a text (`name[]=x`). A filter such as `trim` cannot take it. The model then does not keep the value: the field is `null`, so a form that is shown again can print it. No other filter of that field runs, and the next `check()` or `save()` fails the field with the error `invalid` ("name is not valid" in `messages/validation.php`), like any rule. The rules of that field do not run. Setting the field again with a good value clears it.
 
 This covers a filter that refuses the value it is called with: a function of PHP, or your own function, method or closure that declares the type (`string $text`). An exception of your filter, and a `TypeError` thrown deeper inside its code, are not caught. A field that has rules but no filter is not covered: give it a filter, as `trim`.
 
